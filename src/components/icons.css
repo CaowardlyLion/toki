@@ -1,0 +1,106 @@
+.ic {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.ic-spin {
+  transform-origin: 8px 8px;
+  animation: ic-spin 3.6s steps(12) infinite;
+}
+
+.ic-wave {
+  animation: ic-wave 2.4s ease-in-out infinite;
+}
+
+.ic-wave-2 {
+  animation-delay: 0.3s;
+}
+
+.thinking-hand {
+  transform-origin: 10px 10px;
+  animation: ic-spin 4.8s linear infinite;
+}
+
+.session-badge {
+  display: block;
+  flex-shrink: 0;
+}
+
+.send-orbit .orbit-turn {
+  transform-origin: 14px 14px;
+  transition: transform var(--dur-base) var(--ease);
+}
+
+.send-orbit.is-sending .orbit-turn {
+  animation: ic-spin 3.6s steps(12) infinite;
+}
+
+.stop-dial .dial-turn {
+  transform-origin: 12px 12px;
+  animation: ic-spin 18s steps(12) infinite;
+}
+
+.force-send-dial .force-dial-ring {
+  transform-origin: 12px 12px;
+  transition: transform 280ms var(--spring);
+}
+
+.steering-gears .gear {
+  transition: transform 420ms var(--ease);
+}
+
+.q-empty-emblem {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Left dial-and-wheel in question options: sits cleanly inside left gutter, hidden until selected */
+.option-art-left {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%) scale(0.92);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease);
+}
+
+.q-option.selected .option-art-left,
+.option-art-left.is-selected {
+  opacity: 0.85;
+  transform: translateY(-50%) scale(1);
+}
+
+.option-art-left .option-dial-gear {
+  transform: rotate(var(--turn, 0deg));
+  transition: transform 460ms var(--spring);
+}
+
+/* Right 6-wheel meshing gear train: softly faded from right edge into option */
+.option-art-train {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 100%;
+  width: 240px;
+  pointer-events: none;
+  opacity: 0.22;
+  -webkit-mask-image: linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.26) 48%, transparent 96%);
+  mask-image: linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.26) 48%, transparent 96%);
+  transition: opacity var(--dur-base) var(--ease);
+}
+
+.q-option:hover .option-art-train {
+  opacity: 0.38;
+}
+
+.q-option.selected .option-art-train,
+.option-art-train.is-selected {
+  opacity: 0.62;
+}
+
+.option-art-train .option-train-gear {
+  transform: rotate(var(--turn, 0deg));
+  transition: transform 600ms var(--ease);
+}

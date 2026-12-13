@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Toki</title>
+  <rect x="4" y="4" width="504" height="504" rx="112" fill="#fbf9f5" stroke="#e2dccf" stroke-width="8"/>
+  <path d="M373.55 190.84A134.4 134.4 0 1 1 253.65 121.62" fill="none" stroke="#3f4799" stroke-width="31.36" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="64.96" fill="#3f4799"/>
+  <circle cx="323.2" cy="139.61" r="40.32" fill="#946a1a"/>
+</svg>
