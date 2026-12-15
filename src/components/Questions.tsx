@@ -1,27 +1,67 @@
-import React, { useMemo, useState } from 'react';
-import type { Question } from '../../shared/types.ts';
+import React, { useMemo, useRef, useState } from 'react';
+import type { BulletinView, QuestionView } from '../../shared/types.ts';
+import { tokiClient } from '../api.ts';
 import { AnchoredDropdown } from './AnchoredDropdown.tsx';
-import { Icon, OptionArt, QuestionsEmptyEmblem, QuestionsHeadBadge } from './Icons.tsx';
+import { Art, Icon, OptionArt, SectionMark } from './icons.tsx';
+import { Markdown, type MarkdownCallbacks } from './Markdown.tsx';
 import './questions.css';
 
-export function QuestionGroupForm({
-  groupKey,
-  members,
-  onAnswerGroup,
-  onDismiss,
-}: {
+const EMPTY_CALLBACKS: MarkdownCallbacks = { sessions: [] };
+
+function closedQuestionStatusText(q: QuestionView): string {
+  switch (q.status) {
+    case 'answered':
+      return Array.isArray(q.answer) ? q.answer.join(', ') : (q.answer ?? 'Answered');
+    case 'dismissed':
+      return 'Dismissed';
+    case 'replaced':
+      return 'Replaced';
+    case 'withdrawn':
+      return 'Withdrawn';
+    case 'superseded':
+      return 'Superseded';
+    default:
+      return q.status;
+  }
+}
+
+export interface QuestionGroupFormProps {
   groupKey: string;
-  members: Question[];
+  members: QuestionView[];
+  bulletins?: BulletinView[];
+  callbacks?: MarkdownCallbacks;
+  hideBulletinLink?: boolean;
   onAnswerGroup: (
     groupKey: string,
     answers: Array<{ key: string; option: string | string[]; note?: string }>,
   ) => void;
   onDismiss: (key: string) => void;
-}) {
+}
+
+export function QuestionGroupForm({
+  groupKey,
+  members,
+  bulletins,
+  callbacks,
+  hideBulletinLink = false,
+  onAnswerGroup,
+  onDismiss,
+}: QuestionGroupFormProps) {
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const optionRefs = useRef<Record<string, Array<HTMLButtonElement | null>>>({});
 
-  const toggleOption = (q: Question, label: string) => {
+  const mdCallbacks = callbacks ?? EMPTY_CALLBACKS;
+
+  const bulletinById = useMemo(() => {
+    const map = new Map<string, BulletinView>();
+    for (const b of bulletins ?? []) {
+      map.set(b.id, b);
+    }
+    return map;
+  }, [bulletins]);
+
+  const toggleOption = (q: QuestionView, label: string) => {
     setSelections((prev) => {
       const cur = prev[q.key] ?? [];
       if (q.multiSelect) {
@@ -32,7 +72,7 @@ export function QuestionGroupForm({
     });
   };
 
-  const isQuestionAnswered = (q: Question): boolean => {
+  const isQuestionAnswered = (q: QuestionView): boolean => {
     const sel = selections[q.key] ?? [];
     const note = (notes[q.key] ?? '').trim();
     return sel.length > 0 || note.length > 0;
@@ -58,97 +98,172 @@ export function QuestionGroupForm({
   };
 
   return (
-    <div className="question-group">
+    <div className="q-group">
       {members.map((q) => {
         const sel = selections[q.key] ?? [];
         const note = notes[q.key] ?? '';
-        return (
-          <div key={q.key} className="question-item">
-            <div className="question-title">{q.question}</div>
-            {q.context && <div className="question-context">{q.context}</div>}
-            {q.multiSelect && (
-              <div className="question-subhint">Choose any that apply</div>
-            )}
+        const hasSel = sel.length > 0 && q.options.some((o) => o.label === sel[0]);
+        const linkedBulletin =
+          !hideBulletinLink && q.bulletinId ? bulletinById.get(q.bulletinId) : undefined;
+        const bulletinText = linkedBulletin
+          ? linkedBulletin.summary || linkedBulletin.body || ''
+          : '';
 
-            <div
-              className="question-options"
-              role={q.multiSelect ? 'group' : 'radiogroup'}
-              aria-label={q.question}
-              onKeyDown={(e) => {
-                if (q.multiSelect) return;
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  const curIdx = q.options.findIndex((o) => o.label === sel[0]);
-                  const delta = e.key === 'ArrowDown' ? 1 : -1;
-                  const nextIdx =
-                    curIdx === -1
-                      ? 0
-                      : (curIdx + delta + q.options.length) % q.options.length;
-                  setSelections((prev) => ({
-                    ...prev,
-                    [q.key]: [q.options[nextIdx].label],
-                  }));
-                }
-              }}
-            >
-              {q.options.map((opt, idx) => {
-                const isSelected = sel.includes(opt.label);
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    role={q.multiSelect ? 'checkbox' : 'radio'}
-                    aria-checked={isSelected}
-                    className={`q-option${isSelected ? ' selected' : ''}`}
-                    onClick={() => toggleOption(q, opt.label)}
-                  >
-                    <OptionArt selected={isSelected} index={idx} />
-                    <div className="q-option-body">
-                      <div className="q-option-label-row">
-                        <span className="q-option-label">{opt.label}</span>
-                        {opt.recommended && (
-                          <span className="q-option-rec">Recommended</span>
-                        )}
+        return (
+          <div key={q.key} className="q-item">
+            <div className="q-head-block">
+              <div className="q-question">
+                <Markdown text={q.question} callbacks={mdCallbacks} />
+              </div>
+
+              {q.context && (
+                <div className="q-context">
+                  <Markdown text={q.context} callbacks={mdCallbacks} />
+                </div>
+              )}
+
+              {linkedBulletin && (
+                <details className="q-bulletin">
+                  <summary className="q-bulletin-summary">
+                    <Icon name="bulletin" size={14} />
+                    <span className="q-bulletin-title">{linkedBulletin.title}</span>
+                    <Icon name="chevron" size={14} className="q-bulletin-chevron" />
+                  </summary>
+                  <div className="q-bulletin-body">
+                    {bulletinText && (
+                      <Markdown text={bulletinText} callbacks={mdCallbacks} />
+                    )}
+                    {linkedBulletin.updates[0]?.body && (
+                      <div className="q-bulletin-latest">
+                        <Markdown text={linkedBulletin.updates[0].body} callbacks={mdCallbacks} />
                       </div>
-                      {opt.detail && (
-                        <div className="q-option-detail">{opt.detail}</div>
-                      )}
-                    </div>
-                    <span
-                      className={`q-option-check${q.multiSelect ? ' multi' : ''}`}
-                      aria-hidden="true"
-                    >
-                      {isSelected && <Icon name="check" size={11} />}
-                    </span>
-                  </button>
-                );
-              })}
+                    )}
+                    {mdCallbacks.onOpenBulletin && (
+                      <button
+                        type="button"
+                        className="q-bulletin-open"
+                        onClick={() => mdCallbacks.onOpenBulletin?.(linkedBulletin.id)}
+                      >
+                        Open bulletin
+                      </button>
+                    )}
+                  </div>
+                </details>
+              )}
+
+              {q.multiSelect && (
+                <div className="q-subhint">Choose any that apply</div>
+              )}
             </div>
 
-            <textarea
-              className="question-note"
-              maxLength={8000}
-              placeholder={
-                sel.length > 0
-                  ? 'Optional note…'
-                  : 'Or write a custom answer… (⌘Enter to submit)'
-              }
-              value={note}
-              onChange={(e) =>
-                setNotes((prev) => ({ ...prev, [q.key]: e.target.value }))
-              }
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && allReady) {
-                  e.preventDefault();
-                  submitGroup();
-                }
-              }}
-            />
+            {q.options.length > 0 && (
+              <div
+                className="q-options"
+                role={q.multiSelect ? 'group' : 'radiogroup'}
+                aria-label={q.question}
+                onKeyDown={(e) => {
+                  if (q.multiSelect) return;
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    if (q.options.length === 0) return;
+                    const refs = optionRefs.current[q.key] ?? [];
+                    const focusedIdx = refs.findIndex((el) => el === document.activeElement);
+                    const selIdx = q.options.findIndex((o) => o.label === sel[0]);
+                    const curIdx = focusedIdx !== -1 ? focusedIdx : selIdx;
+                    const delta = e.key === 'ArrowDown' ? 1 : -1;
+                    const nextIdx =
+                      curIdx === -1
+                        ? delta > 0
+                          ? 0
+                          : q.options.length - 1
+                        : (curIdx + delta + q.options.length) % q.options.length;
+                    const nextOption = q.options[nextIdx];
+                    if (!nextOption) return;
+                    setSelections((prev) => ({
+                      ...prev,
+                      [q.key]: [nextOption.label],
+                    }));
+                    refs[nextIdx]?.focus();
+                  }
+                }}
+              >
+                {q.options.map((opt, idx) => {
+                  const isSelected = sel.includes(opt.label);
+                  const tabIndex = q.multiSelect
+                    ? 0
+                    : isSelected || (!hasSel && idx === 0)
+                      ? 0
+                      : -1;
+                  return (
+                    <button
+                      key={opt.label}
+                      ref={(el) => {
+                        if (!optionRefs.current[q.key]) {
+                          optionRefs.current[q.key] = [];
+                        }
+                        optionRefs.current[q.key][idx] = el;
+                      }}
+                      type="button"
+                      role={q.multiSelect ? 'checkbox' : 'radio'}
+                      aria-checked={isSelected}
+                      tabIndex={tabIndex}
+                      className={`q-option${isSelected ? ' selected' : ''}${q.multiSelect ? ' is-multi' : ''}`}
+                      onClick={() => toggleOption(q, opt.label)}
+                    >
+                      <OptionArt selected={isSelected} index={idx} />
+                      {q.multiSelect && (
+                        <span className="q-option-box" aria-hidden="true">
+                          {isSelected && <Icon name="check" size={14} />}
+                        </span>
+                      )}
+                      <div className="q-option-body">
+                        <div className="q-option-label-row">
+                          <span className="q-option-label">{opt.label}</span>
+                          {opt.recommended && (
+                            <span className="q-option-rec">Recommended</span>
+                          )}
+                        </div>
+                        {opt.detail && (
+                          <div className="q-option-detail">
+                            <Markdown text={opt.detail} callbacks={mdCallbacks} />
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="q-answer-wrap">
+              <div className="q-answer">
+                <textarea
+                  className="q-answer-input"
+                  rows={1}
+                  maxLength={8000}
+                  placeholder={
+                    sel.length > 0
+                      ? 'Optional note…'
+                      : 'Or write a custom answer… (⌘Enter to submit)'
+                  }
+                  value={note}
+                  onChange={(e) =>
+                    setNotes((prev) => ({ ...prev, [q.key]: e.target.value }))
+                  }
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && allReady) {
+                      e.preventDefault();
+                      submitGroup();
+                    }
+                  }}
+                />
+              </div>
+            </div>
           </div>
         );
       })}
 
-      <div className="question-actions">
+      <div className="q-actions">
         <button
           type="button"
           className="ghost small"
@@ -169,29 +284,46 @@ export function QuestionGroupForm({
   );
 }
 
-export function Questions({
-  open,
-  anchorRef,
-  questions,
-  onAnswerGroup,
-  onDismiss,
-  onClose,
-}: {
+export interface QuestionsProps {
   open: boolean;
-  anchorRef: React.RefObject<HTMLElement | null>;
-  questions: Question[];
+  anchorRef?: React.RefObject<HTMLElement | null>;
+  inline?: boolean;
+  questions: QuestionView[];
+  bulletins?: BulletinView[];
+  callbacks?: MarkdownCallbacks;
   onAnswerGroup: (
     groupKey: string,
     answers: Array<{ key: string; option: string | string[]; note?: string }>,
   ) => void;
   onDismiss: (key: string) => void;
   onClose: () => void;
-}) {
-  const openQuestions = useMemo(() => questions.filter((q) => q.status === 'open'), [questions]);
-  const closedQuestions = useMemo(() => questions.filter((q) => q.status !== 'open'), [questions]);
+}
+
+export function Questions({
+  open,
+  anchorRef,
+  inline = false,
+  questions,
+  bulletins,
+  callbacks,
+  onAnswerGroup,
+  onDismiss,
+  onClose,
+}: QuestionsProps) {
+  const mdCallbacks = callbacks ?? EMPTY_CALLBACKS;
+  const resolvedBulletins = bulletins ?? tokiClient.getState().bulletins;
+
+  const openQuestions = useMemo(
+    () => questions.filter((q) => q.status === 'open'),
+    [questions],
+  );
+  const closedQuestions = useMemo(
+    () => questions.filter((q) => q.status !== 'open'),
+    [questions],
+  );
 
   const groups = useMemo(() => {
-    const map = new Map<string, Question[]>();
+    const map = new Map<string, QuestionView[]>();
     for (const q of openQuestions) {
       const list = map.get(q.groupKey) ?? [];
       list.push(q);
@@ -204,30 +336,37 @@ export function Questions({
     <AnchoredDropdown
       open={open}
       anchorRef={anchorRef}
+      inline={inline}
+      ariaLabel="Questions"
       className="questions-dropdown"
       onClose={onClose}
     >
-      <div className="questions-head">
-        <div className="questions-head-left">
-          <QuestionsHeadBadge size={24} className="questions-head-icon" />
-          <h2 className="questions-head-title">Questions</h2>
+      <div className="q-head">
+        <div className="q-head-left">
+          <Art name="question" className="q-head-art" />
+          <h2 className="q-head-title">Questions</h2>
         </div>
-        <div className="questions-head-right">
-          <span className="questions-head-count tabular">{openQuestions.length} open</span>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close questions">
+        <div className="q-head-right">
+          <span className="q-head-count tabular">{openQuestions.length} open</span>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label="Close questions"
+          >
             <Icon name="close" size={14} />
           </button>
         </div>
       </div>
 
-      <div className="questions-body">
+      <div className="q-body">
         {groups.length === 0 ? (
-          <div className="questions-empty">
-            <QuestionsEmptyEmblem />
-            <div className="questions-empty-title">No open questions.</div>
-            <div className="questions-empty-sub">
+          <div className="empty">
+            <Art name="questions" />
+            <h3 className="empty-title">No open questions.</h3>
+            <p className="empty-note">
               The manager asks here when it needs a decision from you.
-            </div>
+            </p>
           </div>
         ) : (
           groups.map(([groupKey, members]) => (
@@ -235,6 +374,8 @@ export function Questions({
               key={groupKey}
               groupKey={groupKey}
               members={members}
+              bulletins={resolvedBulletins}
+              callbacks={mdCallbacks}
               onAnswerGroup={onAnswerGroup}
               onDismiss={onDismiss}
             />
@@ -243,29 +384,27 @@ export function Questions({
       </div>
 
       {closedQuestions.length > 0 && (
-        <div className="questions-footer">
-          <details className="closed-questions">
-            <summary className="closed-questions-summary">
-              <span className="closed-questions-left">
-                <span className="closed-dot" aria-hidden="true" />
+        <div className="q-footer">
+          <details className="q-closed">
+            <summary className="q-closed-summary">
+              <span className="q-closed-left">
+                <SectionMark />
                 <span>Recently closed</span>
-                <span className="closed-count tabular">{closedQuestions.length}</span>
+                <span className="q-closed-count tabular">{closedQuestions.length}</span>
               </span>
-              <span className="closed-rule" aria-hidden="true" />
-              <span className="closed-chevron" aria-hidden="true">›</span>
+              <span className="q-closed-rule" aria-hidden="true" />
+              <Icon name="chevron" size={14} className="q-closed-chevron" />
             </summary>
-            <div className="closed-questions-list">
+            <div className="q-closed-list">
               {closedQuestions.map((q) => (
-                <div key={q.key} className="closed-q-item">
-                  <div className="closed-q-question">{q.question}</div>
-                  <div className="closed-q-ans">
-                    {q.status === 'dismissed'
-                      ? 'Dismissed'
-                      : Array.isArray(q.answer)
-                        ? q.answer.join(', ')
-                        : q.answer}
+                <div key={q.key} className="q-closed-item">
+                  <div className="q-closed-question">
+                    <Markdown text={q.question} callbacks={mdCallbacks} />
                   </div>
-                  {q.note && <div className="closed-q-note">{q.note}</div>}
+                  <div className={`q-closed-status q-status-${q.status}`}>
+                    {closedQuestionStatusText(q)}
+                  </div>
+                  {q.note && <div className="q-closed-note">{q.note}</div>}
                 </div>
               ))}
             </div>

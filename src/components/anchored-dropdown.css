@@ -1,7 +1,15 @@
+.anchored-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .anchored-dropdown {
-  position: fixed;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
   z-index: 20;
-  background: var(--paper);
+  background: var(--white);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-panel);
   box-shadow: var(--elev-2);
@@ -9,6 +17,22 @@
   flex-direction: column;
   overflow: hidden;
   animation: rise var(--dur-base) var(--ease);
+}
+
+.anchored-dropdown.align-left {
+  left: 0;
+  right: auto;
+}
+
+.anchored-dropdown.place-top {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+.anchored-dropdown.anchored-fixed {
+  position: fixed;
+  right: auto;
+  bottom: auto;
 }
 
 .anchored-dropdown.closing {
@@ -22,7 +46,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  background: var(--side);
+  background: var(--white);
   flex-shrink: 0;
 }
 
@@ -50,4 +74,61 @@
   text-align: center;
   color: var(--muted);
   font-size: var(--type-secondary);
+}
+
+/* Manager Controls popover layout */
+.mc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mc-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.mc-check input[type='checkbox'] {
+  accent-color: var(--accent);
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.mc-label {
+  font-weight: 600;
+  font-size: var(--type-secondary);
+  color: var(--ink);
+}
+
+.mc-help {
+  font-size: var(--type-meta);
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.mc-number {
+  width: 72px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.mc-preview-note {
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--side);
+  border: 1px solid var(--line);
+  font-size: var(--type-meta);
+  color: var(--muted);
+  line-height: 1.4;
 }

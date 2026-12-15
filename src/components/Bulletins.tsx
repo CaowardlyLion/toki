@@ -1,9 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import type { Bulletin, ProjectItem, Question } from '../../shared/types.ts';
-import { Icon } from './Icons.tsx';
+import { useMemo, useState } from 'react';
+import type { BulletinView, ProjectItem, QuestionView } from '../../shared/types.ts';
+import { bulletinLinkLabel } from '../../shared/bulletins.ts';
+import { parseBdocUrl } from '../../shared/links.ts';
+import { Art, Icon, SectionMark } from './icons.tsx';
 import { Markdown, type MarkdownCallbacks } from './Markdown.tsx';
 import { QuestionGroupForm } from './Questions.tsx';
 import './bulletins.css';
+
+export function formatBulletinReply(
+  bulletin: Pick<BulletinView, 'id' | 'title'>,
+  text: string,
+): string {
+  return `Reply to bulletin ${bulletin.id} (${bulletin.title}): ${text.trim()}`;
+}
 
 function formatEasternDate(iso: string): string {
   try {
@@ -30,18 +39,22 @@ function formatAgo(iso: string): string {
   return `${Math.floor(hr / 24)}d ago`;
 }
 
-const GROUP_DOT_COLORS = [
-  'var(--accent)',
-  'var(--w-clay)',
-  'var(--w-ochre)',
-  'var(--w-sage)',
-  'var(--w-teal)',
-  'var(--w-plum)',
-];
-
-function projectDotColor(key: string, idx: number): string {
-  if (key === 'other') return 'var(--muted)';
-  return GROUP_DOT_COLORS[idx % GROUP_DOT_COLORS.length];
+export interface BulletinsProps {
+  bulletins: BulletinView[];
+  projects: ProjectItem[];
+  questions: QuestionView[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onReply?: (bulletinId: string, text: string, formatted: string) => Promise<void> | void;
+  onSendToManager?: (formattedText: string) => Promise<void> | void;
+  onDismiss: (bulletinId: string, dismissed: boolean) => Promise<void> | void;
+  onAnswerQuestionGroup: (
+    groupKey: string,
+    answers: Array<{ key: string; option: string | string[]; note?: string }>,
+  ) => void;
+  onDismissQuestion: (key: string) => void;
+  onClose: () => void;
+  callbacks: MarkdownCallbacks;
 }
 
 export function Bulletins({
@@ -51,40 +64,32 @@ export function Bulletins({
   selectedId,
   onSelect,
   onReply,
+  onSendToManager,
   onDismiss,
   onAnswerQuestionGroup,
   onDismissQuestion,
   onClose,
   callbacks,
-}: {
-  bulletins: Bulletin[];
-  projects: ProjectItem[];
-  questions: Question[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  onReply: (bulletinId: string, text: string) => void;
-  onDismiss: (bulletinId: string, dismissed: boolean) => void;
-  onAnswerQuestionGroup: (
-    groupKey: string,
-    answers: Array<{ key: string; option: string | string[]; note?: string }>,
-  ) => void;
-  onDismissQuestion: (key: string) => void;
-  onClose: () => void;
-  callbacks: MarkdownCallbacks;
-}) {
+}: BulletinsProps) {
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
-  const [toggledUpdates, setToggledUpdates] = useState<Set<string>>(new Set());
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [replySentIds, setReplySentIds] = useState<Set<string>>(() => new Set());
+  const [toggledUpdates, setToggledUpdates] = useState<Set<string>>(() => new Set());
 
   const activeBulletins = useMemo(
     () => bulletins.filter((b) => b.status === 'active'),
     [bulletins],
   );
 
-  const openCount = useMemo(
-    () => activeBulletins.filter((b) => b.state !== 'done').length,
-    [activeBulletins],
+  const dismissedBulletins = useMemo(
+    () => bulletins.filter((b) => b.status === 'dismissed'),
+    [bulletins],
   );
+
+  // Header active count counts ALL status === 'active' bulletins regardless of b.state
+  const activeCount = activeBulletins.length;
 
   const projectTitleById = useMemo(() => {
     const map = new Map<string, string>();
@@ -97,29 +102,33 @@ export function Bulletins({
 
   const grouped = useMemo(() => {
     const knownKeys = new Set<string>();
-    const sections: Array<{ key: string; title: string; items: Bulletin[] }> = [];
+    const sections: Array<{ key: string; title: string; items: BulletinView[] }> = [];
 
     for (const p of projects) {
       knownKeys.add(p.id);
       knownKeys.add(p.title);
       const items = activeBulletins.filter(
-        (b) => b.state !== 'done' && (b.project === p.id || b.project === p.title),
+        (b) => b.project === p.id || b.project === p.title,
       );
       if (items.length > 0) sections.push({ key: p.id, title: p.title, items });
     }
 
     const other = activeBulletins.filter(
-      (b) => b.state !== 'done' && (!b.project || !knownKeys.has(b.project)),
+      (b) => !b.project || !knownKeys.has(b.project),
     );
     if (other.length > 0) sections.push({ key: 'other', title: 'Other', items: other });
 
-    const done = activeBulletins.filter((b) => b.state === 'done');
-    return { sections, done };
-  }, [activeBulletins, projects]);
+    return { sections, done: dismissedBulletins };
+  }, [activeBulletins, dismissedBulletins, projects]);
+
+  const orderedActive = useMemo(
+    () => grouped.sections.flatMap((s) => s.items),
+    [grouped.sections],
+  );
 
   const current =
-    activeBulletins.find((b) => b.id === selectedId) ??
-    grouped.sections[0]?.items[0] ??
+    bulletins.find((b) => b.id === selectedId) ??
+    orderedActive[0] ??
     grouped.done[0] ??
     null;
 
@@ -130,7 +139,7 @@ export function Bulletins({
         .filter((q) => q.status === 'open' && q.bulletinId === current.id)
         .map((q) => q.groupKey),
     );
-    const map = new Map<string, Question[]>();
+    const map = new Map<string, QuestionView[]>();
     for (const q of questions) {
       if (q.status === 'open' && directGroupKeys.has(q.groupKey)) {
         const arr = map.get(q.groupKey) ?? [];
@@ -141,227 +150,343 @@ export function Bulletins({
     return Array.from(map.entries());
   }, [current, questions]);
 
-  const sendReply = () => {
-    if (!current || !replyText.trim()) return;
-    onReply(current.id, replyText.trim());
-    setReplyText('');
-    setReplyOpen(false);
+  const findNextActiveId = (dismissingId: string): string | null => {
+    const idx = orderedActive.findIndex((b) => b.id === dismissingId);
+    const remaining = orderedActive.filter((b) => b.id !== dismissingId);
+    if (remaining.length === 0) return null;
+    if (idx === -1) return remaining[0].id;
+    return remaining[Math.min(idx, remaining.length - 1)]?.id ?? null;
   };
 
+  const selectBulletin = (id: string) => {
+    onSelect(id);
+    setReplyOpen(false);
+    setReplyError(null);
+  };
+
+  const handleDismiss = async (bulletin: BulletinView) => {
+    const nextId = findNextActiveId(bulletin.id);
+    await onDismiss(bulletin.id, true);
+    setReplyOpen(false);
+    setReplyError(null);
+    if (nextId) {
+      onSelect(nextId);
+    }
+  };
+
+  const handleRestore = async (bulletin: BulletinView) => {
+    await onDismiss(bulletin.id, false);
+    onSelect(bulletin.id);
+  };
+
+  const sendReply = async () => {
+    if (!current || replyBusy) return;
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+
+    const formatted = formatBulletinReply(current, trimmed);
+    const alreadySent = Boolean(current.replySent) || replySentIds.has(current.id);
+    const nextId = findNextActiveId(current.id);
+
+    setReplyBusy(true);
+    setReplyError(null);
+
+    try {
+      if (onSendToManager) {
+        if (!alreadySent) {
+          await onSendToManager(formatted);
+          setReplySentIds((prev) => new Set(prev).add(current.id));
+        }
+        await onDismiss(current.id, true);
+      } else if (onReply) {
+        if (!alreadySent) {
+          await onReply(current.id, trimmed, formatted);
+          setReplySentIds((prev) => new Set(prev).add(current.id));
+        } else {
+          await onDismiss(current.id, true);
+        }
+      }
+
+      setReplySentIds((prev) => {
+        if (!prev.has(current.id)) return prev;
+        const next = new Set(prev);
+        next.delete(current.id);
+        return next;
+      });
+      setReplyText('');
+      setReplyOpen(false);
+      if (nextId) {
+        onSelect(nextId);
+      }
+    } catch (err) {
+      setReplyError(err instanceof Error ? err.message : 'Failed to send reply. Please try again.');
+    } finally {
+      setReplyBusy(false);
+    }
+  };
+
+  const readerSummary = current ? current.summary || current.body || '' : '';
+  const openQuestionCount = linkedQuestionGroups.reduce((acc, [, list]) => acc + list.length, 0);
+
   return (
-    <div className="bulletins-screen">
-      {/* Top editorial bar: Didot 30px heading left, N active + close right */}
-      <div className="bulletins-topbar">
-        <h1 className="bulletins-heading">Bulletins</h1>
-        <div className="bulletins-topbar-right">
-          <span className="bulletins-active-count tabular">{openCount} active</span>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            aria-label="Close bulletins"
-            title="Return to chat"
-          >
-            <Icon name="close" size={14} />
-          </button>
+    <div className="bulletins">
+      <Art name="bulletins-right" className="b-margin-art" />
+
+      <nav className="b-list" aria-label="Bulletins list">
+        <div className="b-list-head">
+          <h1 className="b-heading">Bulletins</h1>
+          <div className="b-list-head-right">
+            <span className="b-active-count tabular">{activeCount} active</span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              aria-label="Close bulletins"
+              title="Return to chat"
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div className="bulletins-body">
-        <nav className="bulletins-list-col" aria-label="Bulletins list">
-          {grouped.sections.map((sec, secIdx) => (
-            <div key={sec.key} className="bulletin-group">
-              <div className="bulletin-group-head">
-                <span
-                  className="bulletin-group-dot"
-                  style={{ '--dot-color': projectDotColor(sec.key, secIdx) } as React.CSSProperties}
-                  aria-hidden="true"
-                />
-                <span className="bulletin-group-name">{sec.title}</span>
-                <span className="bulletin-group-count tabular">{sec.items.length}</span>
-              </div>
-              {sec.items.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  className={`bulletin-list-item${current?.id === b.id ? ' selected' : ''}`}
-                  onClick={() => {
-                    onSelect(b.id);
-                    setReplyOpen(false);
-                  }}
-                >
-                  <div className="bulletin-item-title">{b.title}</div>
-                  <div className="bulletin-item-meta">
-                    <span>{formatAgo(b.updatedAt)}</span>
-                    {b.looksFinished && <span className="bulletin-item-hint">· looks finished</span>}
-                  </div>
-                </button>
-              ))}
+        {grouped.sections.map((sec) => (
+          <div key={sec.key} className="b-group">
+            <div className="b-group-head">
+              <SectionMark />
+              <span className="b-group-name">{sec.title}</span>
+              <span className="b-group-count tabular">{sec.items.length}</span>
             </div>
-          ))}
+            {sec.items.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                className={`b-row${current?.id === b.id ? ' selected' : ''}`}
+                onClick={() => selectBulletin(b.id)}
+              >
+                <div className="b-row-title">{b.title}</div>
+                <div className="b-row-meta">
+                  <span>{formatAgo(b.updatedAt)}</span>
+                  {b.looksFinished && <span className="b-row-hint">· looks finished</span>}
+                </div>
+              </button>
+            ))}
+          </div>
+        ))}
 
-          {grouped.done.length > 0 && (
-            <details className="bulletin-done-group">
-              <summary className="bulletin-group-head" style={{ cursor: 'pointer' }}>
-                <span
-                  className="bulletin-group-dot"
-                  style={{ '--dot-color': 'var(--w-sage)' } as React.CSSProperties}
-                  aria-hidden="true"
-                />
-                <span className="bulletin-group-name">Done</span>
-                <span className="bulletin-group-count tabular">{grouped.done.length}</span>
-              </summary>
+        {activeBulletins.length === 0 && grouped.done.length > 0 && (
+          <div className="b-list-empty">No active bulletins.</div>
+        )}
+
+        {grouped.done.length > 0 && (
+          <details className="b-done-group" open={current?.status === 'dismissed' || activeBulletins.length === 0}>
+            <summary className="b-group-head b-done-summary">
+              <SectionMark />
+              <span className="b-group-name">Done</span>
+              <span className="b-group-count tabular">{grouped.done.length}</span>
+              <Icon name="chevron" size={14} className="b-done-chevron" />
+            </summary>
+            <div className="b-done-list">
               {grouped.done.map((b) => (
                 <button
                   key={b.id}
                   type="button"
-                  className={`bulletin-list-item${current?.id === b.id ? ' selected' : ''}`}
-                  onClick={() => {
-                    onSelect(b.id);
-                    setReplyOpen(false);
-                  }}
+                  className={`b-row b-row-done${current?.id === b.id ? ' selected' : ''}`}
+                  onClick={() => selectBulletin(b.id)}
                 >
-                  <div className="bulletin-item-title">{b.title}</div>
-                  <div className="bulletin-item-meta">
+                  <div className="b-row-title">{b.title}</div>
+                  <div className="b-row-meta">
                     <span>{formatAgo(b.updatedAt)}</span>
                   </div>
                 </button>
               ))}
-            </details>
-          )}
+            </div>
+          </details>
+        )}
+      </nav>
 
-          {activeBulletins.length === 0 && (
-            <div className="dropdown-empty">No active bulletins</div>
-          )}
-        </nav>
-
-        <div className="bulletins-reader-wrap">
-          {current ? (
-            <article className="bulletins-reader">
-              {current.project && (
-                <div className="bulletin-project-label">
-                  {projectTitleById.get(current.project) ?? current.project}
-                </div>
-              )}
-
-              <h2 className="bulletin-title">{current.title}</h2>
-
-              <div className="bulletin-meta-row">
-                <span className="bulletin-age tabular">{formatAgo(current.updatedAt)}</span>
-                <div className="bulletin-meta-actions">
-                  <button
-                    type="button"
-                    className={`icon-btn${replyOpen ? ' active' : ''}`}
-                    title="Reply to manager & dismiss"
-                    aria-label="Reply to bulletin"
-                    onClick={() => setReplyOpen((v) => !v)}
-                  >
-                    <Icon name="reply" size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="Dismiss bulletin"
-                    aria-label="Dismiss bulletin"
-                    onClick={() => onDismiss(current.id, true)}
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
+      <div className="b-reader-wrap">
+        {current ? (
+          <article className="b-reader">
+            {current.project && (
+              <div className="b-project-label">
+                {projectTitleById.get(current.project) ?? current.project}
               </div>
+            )}
 
-              {replyOpen && (
-                <div className="bulletin-reply-box">
-                  <span className="section-label">Reply to manager &amp; dismiss</span>
-                  <textarea
-                    className="field-textarea"
-                    rows={3}
-                    autoFocus
-                    placeholder="Write a reply… (Enter sends, Shift+Enter newline, Esc closes)"
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setReplyOpen(false);
-                      } else if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        sendReply();
-                      }
-                    }}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button type="button" className="ghost small" onClick={() => setReplyOpen(false)}>
-                      Cancel
+            <h2 className="b-title">{current.title}</h2>
+
+            <div className="b-meta-row">
+              <span className="b-age tabular">
+                {formatAgo(current.updatedAt)}
+                {current.status === 'dismissed' ? ' · Done' : ''}
+              </span>
+              <div className="b-meta-actions">
+                {current.status === 'dismissed' ? (
+                  <button
+                    type="button"
+                    className="ghost small"
+                    onClick={() => void handleRestore(current)}
+                  >
+                    <Icon name="restore" size={14} />
+                    <span>Restore</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={`icon-btn${replyOpen ? ' active' : ''}`}
+                      title="Reply to manager & dismiss"
+                      aria-label="Reply to bulletin"
+                      onClick={() => {
+                        setReplyOpen((v) => !v);
+                        setReplyError(null);
+                      }}
+                    >
+                      <Icon name="reply" size={14} />
                     </button>
                     <button
                       type="button"
-                      className="primary small"
-                      disabled={!replyText.trim()}
-                      onClick={sendReply}
+                      className="icon-btn"
+                      title="Dismiss bulletin"
+                      aria-label="Dismiss bulletin"
+                      onClick={() => void handleDismiss(current)}
                     >
-                      Send &amp; dismiss
+                      <Icon name="close" size={14} />
                     </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="bulletin-summary">
-                <Markdown text={current.summary} callbacks={callbacks} />
+                  </>
+                )}
               </div>
+            </div>
 
-              {current.links.length > 0 && (
-                <div className="bulletin-links">
-                  {current.links.map((l) => (
+            {replyOpen && current.status === 'active' && (
+              <div className="b-reply-box">
+                <span className="section-label">Reply to manager &amp; dismiss</span>
+                <textarea
+                  className="field-textarea"
+                  rows={3}
+                  autoFocus
+                  disabled={replyBusy}
+                  placeholder="Write a reply… (Enter sends, Shift+Enter newline, Esc closes)"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setReplyOpen(false);
+                      setReplyError(null);
+                    } else if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendReply();
+                    }
+                  }}
+                />
+                {replyError && (
+                  <div className="b-reply-error" role="alert">
+                    {replyError}
+                  </div>
+                )}
+                <div className="b-reply-actions">
+                  <button
+                    type="button"
+                    className="ghost small"
+                    disabled={replyBusy}
+                    onClick={() => {
+                      setReplyOpen(false);
+                      setReplyError(null);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="primary small"
+                    disabled={!replyText.trim() || replyBusy}
+                    onClick={() => void sendReply()}
+                  >
+                    {replyBusy ? 'Sending…' : replyError ? 'Retry' : 'Send & dismiss'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {readerSummary && (
+              <div className="b-summary">
+                <Markdown text={readerSummary} callbacks={callbacks} />
+              </div>
+            )}
+
+            {current.links.length > 0 && (
+              <div className="b-links">
+                {current.links.map((url) => {
+                  const label = bulletinLinkLabel(url);
+                  const bdoc = parseBdocUrl(url);
+                  const isPr = /\/pull\/\d+/i.test(url);
+                  return (
                     <a
-                      key={l.url}
-                      href={l.url}
+                      key={url}
+                      href={url}
                       target="_blank"
                       rel="noreferrer"
-                      className="smart-link"
+                      className="b-link"
                       onClick={(e) => {
-                        if (l.url.includes('bdocs.cbhq.net/d/')) {
+                        if (bdoc && callbacks.onOpenBdoc) {
                           e.preventDefault();
-                          const slug = l.url.split('/d/')[1]?.split(/[/?#]/)[0];
-                          if (slug) callbacks.onOpenBdoc?.(slug);
+                          callbacks.onOpenBdoc(
+                            bdoc.slug,
+                            bdoc.version !== undefined ? String(bdoc.version) : undefined,
+                          );
                         }
                       }}
                     >
-                      <Icon name={l.url.includes('/pull/') ? 'pr' : 'doc'} size={12} />
-                      <span>{l.label}</span>
+                      <Icon name={isPr ? 'pr' : 'bulletin'} size={14} />
+                      <span>{label}</span>
                     </a>
-                  ))}
+                  );
+                })}
+              </div>
+            )}
+
+            {current.imagePaths && current.imagePaths.length > 0 && (
+              <div className="b-images">
+                {current.imagePaths.map((src) => (
+                  <button
+                    key={src}
+                    type="button"
+                    className="b-image-btn"
+                    onClick={() => callbacks.onOpenImage?.(src, current.title)}
+                  >
+                    <img src={src} alt={current.title} />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {linkedQuestionGroups.length > 0 && (
+              <section className="b-inline-questions" aria-label="Open questions">
+                <div className="b-section-divider">
+                  <SectionMark />
+                  <span>
+                    {openQuestionCount} open {openQuestionCount === 1 ? 'question' : 'questions'}
+                  </span>
                 </div>
-              )}
+                {linkedQuestionGroups.map(([groupKey, members]) => (
+                  <QuestionGroupForm
+                    key={groupKey}
+                    groupKey={groupKey}
+                    members={members}
+                    callbacks={callbacks}
+                    hideBulletinLink
+                    onAnswerGroup={onAnswerQuestionGroup}
+                    onDismiss={onDismissQuestion}
+                  />
+                ))}
+              </section>
+            )}
 
-              {/* Inline interactive Question group(s) linked to this bulletin */}
-              {linkedQuestionGroups.length > 0 && (
-                <section className="bulletin-inline-questions" aria-label="Open questions">
-                  <div className="bulletin-section-divider">
-                    <span className="bulletin-section-dot" aria-hidden="true" />
-                    <span>
-                      {linkedQuestionGroups.reduce((acc, [, list]) => acc + list.length, 0)} open{' '}
-                      {linkedQuestionGroups.reduce((acc, [, list]) => acc + list.length, 0) === 1
-                        ? 'question'
-                        : 'questions'}
-                    </span>
-                  </div>
-                  {linkedQuestionGroups.map(([groupKey, members]) => (
-                    <QuestionGroupForm
-                      key={groupKey}
-                      groupKey={groupKey}
-                      members={members}
-                      onAnswerGroup={onAnswerQuestionGroup}
-                      onDismiss={onDismissQuestion}
-                    />
-                  ))}
-                </section>
-              )}
-
-              {/* Hairline-separated updates */}
-              <section className="bulletin-updates">
-                <div className="bulletin-section-divider">
-                  <span className="bulletin-section-dot" aria-hidden="true" />
+            {current.updates.length > 0 && (
+              <section className="b-updates">
+                <div className="b-section-divider">
+                  <SectionMark />
                   <span>
                     {current.updates.length}{' '}
                     {current.updates.length === 1 ? 'update' : 'updates'}
@@ -369,13 +494,16 @@ export function Bulletins({
                 </div>
                 {current.updates.map((upd, idx) => {
                   const defaultOpen = idx === 0;
-                  const isOpen = defaultOpen ? !toggledUpdates.has(upd.id) : toggledUpdates.has(upd.id);
-                  const firstLine = upd.body.split('\n')[0];
+                  const isOpen = defaultOpen
+                    ? !toggledUpdates.has(upd.id)
+                    : toggledUpdates.has(upd.id);
+                  const firstLine = upd.body.split('\n')[0] ?? '';
                   return (
-                    <div key={upd.id} className="bulletin-update-item">
+                    <div key={upd.id} className="b-update-item">
                       <button
                         type="button"
-                        className={`bulletin-update-head${isOpen ? ' is-open' : ''}`}
+                        className={`b-update-head${isOpen ? ' is-open' : ''}`}
+                        aria-expanded={isOpen}
                         onClick={() => {
                           setToggledUpdates((prev) => {
                             const next = new Set(prev);
@@ -385,12 +513,12 @@ export function Bulletins({
                           });
                         }}
                       >
-                        <span className="bulletin-update-date">{formatEasternDate(upd.at)}</span>
-                        {!isOpen && <span className="bulletin-update-preview">{firstLine}</span>}
-                        <Icon name="chevron" size={14} className="bulletin-update-chevron" />
+                        <span className="b-update-date">{formatEasternDate(upd.at)}</span>
+                        {!isOpen && <span className="b-update-preview">{firstLine}</span>}
+                        <Icon name="chevron" size={14} className="b-update-chevron" />
                       </button>
                       {isOpen && (
-                        <div className="bulletin-update-body">
+                        <div className="b-update-body">
                           <Markdown text={upd.body} callbacks={callbacks} />
                         </div>
                       )}
@@ -398,13 +526,17 @@ export function Bulletins({
                   );
                 })}
               </section>
-            </article>
-          ) : (
-            <div className="dropdown-empty" style={{ marginTop: 64 }}>
-              Select a bulletin to read
-            </div>
-          )}
-        </div>
+            )}
+          </article>
+        ) : (
+          <div className="empty b-empty">
+            <Art name="bulletins" />
+            <h3 className="empty-title">No bulletins yet.</h3>
+            <p className="empty-note">
+              The manager posts ongoing project summaries and updates here.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

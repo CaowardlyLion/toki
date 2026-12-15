@@ -1,15 +1,17 @@
 import type {
-  AgentSession,
+  AgentView,
   BtwAnswer,
   ConsoleSettings,
   ConsoleState,
-  PendingMessage,
-  PullRequest,
+  PendingMessageView,
+  PrView,
+  SpawnSessionRequest,
   ToolCallRecord,
   TranscriptMessage,
 } from '../shared/types.ts';
 import { parsePrUrl } from '../shared/links.ts';
-import { createInitialState, EARLIER_MANAGER_MESSAGES, MANAGER_ID } from './mockData.ts';
+import { formatQuestionGroupAnswer } from '../shared/questions.ts';
+import { createInitialState, EARLIER_MANAGER_MESSAGES } from './mockData.ts';
 
 type Listener = (state: ConsoleState) => void;
 
@@ -21,6 +23,10 @@ export interface ToastItem {
 
 type ToastListener = (toast: ToastItem) => void;
 
+function pendingKey(id: number | string): string {
+  return String(id);
+}
+
 class DisconnectedTokiClient {
   private state: ConsoleState = createInitialState();
   private listeners = new Set<Listener>();
@@ -28,40 +34,44 @@ class DisconnectedTokiClient {
   private sweepListeners = new Set<(sessionId: string) => void>();
   private streamTimers = new Map<string, number[]>();
   private pendingMissingTimers = new Map<string, number>();
+  private nextPendingId = 1;
 
   private syncPendingMissingTimers() {
-    const activeIds = new Set(this.state.pending.map((p) => p.id));
+    const activeIds = new Set(this.state.pending.map((p) => pendingKey(p.id)));
 
     // Clear timers for removed or no-longer-queued pending messages
-    for (const [id, timerId] of this.pendingMissingTimers.entries()) {
-      const item = this.state.pending.find((p) => p.id === id);
+    for (const [idKey, timerId] of this.pendingMissingTimers.entries()) {
+      const item = this.state.pending.find((p) => pendingKey(p.id) === idKey);
       const sess = item ? this.state.sessions.find((s) => s.id === item.sessionId) : undefined;
-      if (!activeIds.has(id) || !item || item.status !== 'queued' || !sess || sess.state !== 'idle') {
+      if (!activeIds.has(idKey) || !item || item.state !== 'queued' || !sess || sess.state !== 'idle') {
         window.clearTimeout(timerId);
-        this.pendingMissingTimers.delete(id);
+        this.pendingMissingTimers.delete(idKey);
       }
     }
 
     // Start 30s idle timer for any queued message whose session is idle
     for (const item of this.state.pending) {
-      if (item.status !== 'queued') continue;
+      if (item.state !== 'queued') continue;
       const sess = this.state.sessions.find((s) => s.id === item.sessionId);
       if (!sess || sess.state !== 'idle') continue;
-      if (this.pendingMissingTimers.has(item.id)) continue;
+      const idKey = pendingKey(item.id);
+      if (this.pendingMissingTimers.has(idKey)) continue;
 
       const timerId = window.setTimeout(() => {
-        this.pendingMissingTimers.delete(item.id);
-        const curItem = this.state.pending.find((p) => p.id === item.id);
+        this.pendingMissingTimers.delete(idKey);
+        const curItem = this.state.pending.find((p) => pendingKey(p.id) === idKey);
         const curSess = curItem ? this.state.sessions.find((s) => s.id === curItem.sessionId) : undefined;
-        if (!curItem || curItem.status !== 'queued' || !curSess || curSess.state !== 'idle') return;
+        if (!curItem || curItem.state !== 'queued' || !curSess || curSess.state !== 'idle') return;
         this.setState((prev) => ({
           ...prev,
           pending: prev.pending.map((p) =>
-            p.id === item.id && p.status === 'queued' ? { ...p, status: 'missing' } : p,
+            pendingKey(p.id) === idKey && p.state === 'queued'
+              ? { ...p, state: 'missing', status: 'missing' }
+              : p,
           ),
         }));
       }, 30_000);
-      this.pendingMissingTimers.set(item.id, timerId);
+      this.pendingMissingTimers.set(idKey, timerId);
     }
   }
 
@@ -132,14 +142,15 @@ class DisconnectedTokiClient {
       return;
     }
 
-    // If session is currently working, queue into Steering card!
+    // If session is currently working, queue into Steering card
     if (session.state === 'working') {
-      const pending: PendingMessage = {
-        id: `pend-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      const pending: PendingMessageView = {
+        id: this.nextPendingId++,
         sessionId,
         text: trimmed,
         images,
         sentAt: new Date().toISOString(),
+        state: 'queued',
         status: 'queued',
       };
       this.setState((prev) => ({
@@ -168,6 +179,7 @@ class DisconnectedTokiClient {
           ? {
               ...s,
               state: 'working',
+              lifecycle: 'working',
               done: false,
               stepText: 'Thinking through request…',
               updatedAt: new Date().toISOString(),
@@ -189,7 +201,7 @@ class DisconnectedTokiClient {
     const isManager = Boolean(session?.isManager);
     const lower = prompt.toLowerCase();
 
-    // Special trigger: typing "compact" demonstrates live compaction UX!
+    // Special trigger: typing "compact" demonstrates live compaction UX
     if (lower.includes('compact')) {
       this.setState((prev) => ({
         ...prev,
@@ -203,7 +215,9 @@ class DisconnectedTokiClient {
           this.setState((prev) => ({
             ...prev,
             sessions: prev.sessions.map((s) =>
-              s.id === sessionId ? { ...s, compacting: false, state: 'idle', stepText: 'Context compacted' } : s,
+              s.id === sessionId
+                ? { ...s, compacting: false, state: 'idle', lifecycle: 'idle', stepText: 'Context compacted' }
+                : s,
             ),
             transcripts: {
               ...prev.transcripts,
@@ -238,7 +252,7 @@ class DisconnectedTokiClient {
       ? `for-eric
 Got it — here is a simulated manager response in disconnected preview mode for: *"${prompt.slice(0, 120)}"*.
 
-- **Escapement Refactor** (a7c4e901) is actively verifying the smooth-scroll glide in /Users/ericcao/dev/agent-console/src/useSmoothScroll.ts:24-48.
+- **Escapement Refactor** (a7c4e901) is actively verifying the smooth-scroll glide in /Users/ericcao/dev/agent-console/src/useSmoothScroll.ts:24-48 and src/App.tsx:42.
 - **Ledger Sync Worker** (b391d204) is still holding on shell approval for https://coinbase.ghe.com/cb/settlement-core/pull/4182.
 
 \`\`\`typescript
@@ -281,13 +295,15 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
     );
 
     // Phase 2: Finish tool and stream chunks incrementally
+    const doneOutput = isManager
+      ? '4 active sessions (1 working, 1 needs_attention, 1 done, 1 idle)'
+      : 'Matched 3 references in worktree';
     const doneTool: ToolCallRecord = {
       ...tool,
       status: 'done',
       durationMs: 420,
-      output: isManager
-        ? '4 active sessions (1 working, 1 needs_attention, 1 done, 1 idle)'
-        : 'Matched 3 references in worktree',
+      output: doneOutput,
+      result: doneOutput,
     };
 
     const chunkSize = 42;
@@ -325,6 +341,7 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
           id: `m-${Date.now()}-a`,
           role: 'assistant',
           author: isManager ? 'Manager' : session?.name ?? 'Worker',
+          stopReason: 'end_turn',
           text: fullReply,
           thinking: thinkingText,
           tools: [doneTool],
@@ -332,11 +349,12 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
           project: isManager ? 'Toki Console' : undefined,
         };
 
-        const queued = this.state.pending.filter((p) => p.sessionId === sessionId && p.status === 'queued');
+        const queued = this.state.pending.filter((p) => p.sessionId === sessionId && p.state === 'queued');
 
         this.setState((prev) => {
           const nextStreams = { ...prev.streams };
           delete nextStreams[sessionId];
+          const nextLifecycle = queued.length > 0 ? 'working' : 'idle';
           return {
             ...prev,
             streams: nextStreams,
@@ -344,7 +362,8 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
               s.id === sessionId
                 ? {
                     ...s,
-                    state: queued.length > 0 ? 'working' : 'idle',
+                    state: nextLifecycle,
+                    lifecycle: nextLifecycle,
                     stepText: fullReply.replace(/^for-eric\s*/, '').slice(0, 88),
                     updatedAt: new Date().toISOString(),
                   }
@@ -368,10 +387,11 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
     );
   }
 
-  private deliverQueued(sessionId: string, pending: PendingMessage) {
+  private deliverQueued(sessionId: string, pending: PendingMessageView) {
+    const targetKey = pendingKey(pending.id);
     this.setState((prev) => ({
       ...prev,
-      pending: prev.pending.filter((p) => p.id !== pending.id),
+      pending: prev.pending.filter((p) => pendingKey(p.id) !== targetKey),
       transcripts: {
         ...prev.transcripts,
         [sessionId]: [
@@ -406,6 +426,7 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
                 id: `m-${Date.now()}-int`,
                 role: 'assistant' as const,
                 author: session?.isManager ? 'Manager' : session?.name ?? 'Worker',
+                stopReason: 'interrupted',
                 text: `${draft.text}\n\n*(Interrupted)*`,
                 thinking: draft.thinking,
                 tools: draft.tools,
@@ -417,7 +438,9 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
         ...prev,
         streams: nextStreams,
         sessions: prev.sessions.map((s) =>
-          s.id === sessionId ? { ...s, state: 'idle', compacting: false, stepText: 'Interrupted by user' } : s,
+          s.id === sessionId
+            ? { ...s, state: 'idle', lifecycle: 'idle', compacting: false, stepText: 'Interrupted by user' }
+            : s,
         ),
         transcripts: {
           ...prev.transcripts,
@@ -429,18 +452,26 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
   }
 
   forceSend(sessionId: string) {
-    const queued = this.state.pending.find((p) => p.sessionId === sessionId && p.status === 'queued');
+    const queued = this.state.pending.find((p) => p.sessionId === sessionId && p.state === 'queued');
     if (!queued) return;
+    const queuedKey = pendingKey(queued.id);
+    this.setState((prev) => ({
+      ...prev,
+      pending: prev.pending.map((p) =>
+        pendingKey(p.id) === queuedKey ? { ...p, state: 'sending', status: 'sending' } : p,
+      ),
+    }));
     this.interruptSession(sessionId);
     window.setTimeout(() => {
       this.deliverQueued(sessionId, queued);
     }, 180);
   }
 
-  dismissPending(id: string) {
+  dismissPending(id: number | string) {
+    const targetKey = pendingKey(id);
     this.setState((prev) => ({
       ...prev,
-      pending: prev.pending.filter((p) => p.id !== id),
+      pending: prev.pending.filter((p) => pendingKey(p.id) !== targetKey),
     }));
   }
 
@@ -495,6 +526,46 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
     }));
   }
 
+  // --- Tool call detail expansion & file path verification helpers ---
+  getToolCallDetails(sessionId: string, toolCallId: string): { input: Record<string, unknown>; output: string | null } | null {
+    const messages = this.state.transcripts[sessionId] ?? [];
+    for (const msg of messages) {
+      const hit = msg.tools?.find((t) => t.id === toolCallId);
+      if (hit) {
+        return {
+          input: hit.fullInput ?? hit.input,
+          output: hit.fullOutput ?? hit.output ?? hit.result ?? null,
+        };
+      }
+    }
+    return null;
+  }
+
+  verifyFilePaths(paths: string[]): Record<string, boolean> {
+    const verified: Record<string, boolean> = {};
+    for (const rawPath of paths) {
+      const normalized = rawPath.replace(/^\.\//, '');
+      let found = false;
+      for (const repo of this.state.repos) {
+        for (const file of repo.files) {
+          const full = `${repo.path}/${file.path}`;
+          if (
+            normalized === file.path ||
+            normalized === full ||
+            full.endsWith(`/${normalized}`) ||
+            file.path.endsWith(`/${normalized}`)
+          ) {
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      verified[rawPath] = found;
+    }
+    return verified;
+  }
+
   // --- Session mutations ---
   toggleSupervise(sessionId: string) {
     this.setState((prev) => ({
@@ -508,7 +579,13 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
       ...prev,
       sessions: prev.sessions.map((s) =>
         s.id === sessionId && !s.isManager
-          ? { ...s, done, state: done ? 'done' : 'idle', updatedAt: new Date().toISOString() }
+          ? {
+              ...s,
+              done,
+              state: done ? 'done' : 'idle',
+              lifecycle: done ? 'done' : 'idle',
+              updatedAt: new Date().toISOString(),
+            }
           : s,
       ),
     }));
@@ -516,12 +593,17 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
   }
 
   setArchived(sessionId: string, archived: boolean) {
+    const target = this.state.sessions.find((x) => x.id === sessionId);
+    if (!target || target.isManager) return;
+    if (archived && target.state === 'working') {
+      this.emitToast('Cannot archive a working session', 'warn');
+      return;
+    }
     this.setState((prev) => ({
       ...prev,
       sessions: prev.sessions.map((s) => (s.id === sessionId && !s.isManager ? { ...s, archived } : s)),
     }));
-    const s = this.state.sessions.find((x) => x.id === sessionId);
-    if (s) this.emitToast(archived ? `Archived ${s.name}` : `Restored ${s.name}`);
+    this.emitToast(archived ? `Archived ${target.name}` : `Restored ${target.name}`);
   }
 
   archiveAllDone() {
@@ -536,32 +618,56 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
         return s;
       }),
     }));
-    this.emitToast(count > 0 ? `Closed and archived ${count} done session${count === 1 ? '' : 's'}` : 'No done sessions to archive');
+    this.emitToast(
+      count > 0 ? `Closed and archived ${count} done session${count === 1 ? '' : 's'}` : 'No done sessions to archive',
+    );
   }
 
   setSessionModel(sessionId: string, model: string) {
+    const resolvedModel = model || this.state.availableModels[0] || 'anthropic/claude-opus-5-5';
     this.setState((prev) => ({
       ...prev,
-      sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, model } : s)),
-      settings: sessionId === prev.managerId ? { ...prev.settings, managerModel: model } : prev.settings,
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, model: resolvedModel } : s)),
+      settings: sessionId === prev.managerId ? { ...prev.settings, managerModel: resolvedModel } : prev.settings,
+      availableModels:
+        model && !prev.availableModels.includes(model)
+          ? [...prev.availableModels, model]
+          : prev.availableModels,
     }));
-    this.emitToast(`Model switched to ${model}`);
+    this.emitToast(`Model switched to ${model || 'Default model'}`);
   }
 
-  spawnSession(req: { name: string; repo: string; model: string; agent: AgentSession['agent']; prompt: string; supervised: boolean }) {
+  setAvailableModels(models: string[]) {
+    const clean = Array.from(new Set(models.map((m) => m.trim()).filter(Boolean)));
+    this.setState((prev) => ({ ...prev, availableModels: clean }));
+  }
+
+  spawnSession(req: SpawnSessionRequest) {
     const hex = Array.from({ length: 8 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
     const id = `${hex}-4190-4a8e-9b11-${Date.now().toString(16).slice(-12).padStart(12, '0')}`;
-    const repoName = req.repo.split('/').filter(Boolean).pop() ?? req.repo;
-    const created: AgentSession = {
+    const repo = req.repo?.trim() ?? '';
+    const matchedRepo = repo
+      ? this.state.repos.find((r) => r.path === repo || r.id === repo || r.name === repo)
+      : undefined;
+    const repoName = matchedRepo?.name ?? (repo ? repo.split('/').filter(Boolean).pop() ?? repo : 'workspace');
+    const resolvedModel = req.model?.trim() || this.state.settings.managerModel;
+    const isGitRepo = matchedRepo ? matchedRepo.isGit !== false : Boolean(repo);
+    const worktree = Boolean(req.worktree && isGitRepo);
+
+    const created: AgentView = {
       id,
+      sessionId: id,
       name: req.name.trim() || `Worker ${hex.slice(0, 4)}`,
       agent: req.agent,
       renderer: req.agent === 'pi' ? 'pi-native' : 'terminal',
-      model: req.model,
-      repo: req.repo,
+      model: resolvedModel,
+      repo: matchedRepo?.path ?? repo,
       repoName,
-      branch: `work/${hex.slice(0, 6)}`,
+      cwd: matchedRepo?.path ?? (repo || '/Users/ericcao/dev'),
+      branch: worktree ? `work/${hex.slice(0, 6)}` : matchedRepo?.branch,
+      worktree,
       state: 'idle',
+      lifecycle: 'idle',
       supervised: req.supervised,
       done: false,
       archived: false,
@@ -586,15 +692,18 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
   // --- Questions ---
   answerQuestionGroup(groupKey: string, answers: Array<{ key: string; option: string | string[]; note?: string }>) {
     const nowIso = new Date().toISOString();
-    const summaryParts: string[] = [];
+    const formattedEntries: Array<{
+      question: { id: string; question: string; multiSelect?: boolean };
+      option: string | string[];
+      note?: string;
+    }> = [];
 
     this.setState((prev) => {
       const nextQuestions = prev.questions.map((q) => {
         if (q.groupKey !== groupKey || q.status !== 'open') return q;
         const found = answers.find((a) => a.key === q.key);
         if (!found) return q;
-        const optText = Array.isArray(found.option) ? found.option.join(', ') : found.option;
-        summaryParts.push(`${q.question} → ${optText}${found.note ? ` (${found.note})` : ''}`);
+        formattedEntries.push({ question: q, option: found.option, note: found.note });
         return {
           ...q,
           status: 'answered' as const,
@@ -609,7 +718,7 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
         role: 'user',
         author: 'Eric',
         kind: 'answer',
-        text: summaryParts.join('\n'),
+        text: formatQuestionGroupAnswer(formattedEntries),
         at: nowIso,
       };
 
@@ -638,18 +747,34 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
   // --- Bulletins ---
   replyToBulletin(bulletinId: string, replyText: string) {
     const b = this.state.bulletins.find((x) => x.id === bulletinId);
-    if (!b) return;
+    const trimmed = replyText.trim();
+    if (!b || !trimmed) return;
+
+    // Retry-safe: only send to manager if replySent hasn't already succeeded for this retry cycle
+    if (!b.replySent) {
+      this.sendMessage(this.state.managerId, `Reply to bulletin ${b.id} (${b.title}): ${trimmed}`);
+      this.setState((prev) => ({
+        ...prev,
+        bulletins: prev.bulletins.map((x) => (x.id === bulletinId ? { ...x, replySent: true } : x)),
+      }));
+    }
+
     this.setState((prev) => ({
       ...prev,
-      bulletins: prev.bulletins.map((x) => (x.id === bulletinId ? { ...x, status: 'dismissed' } : x)),
+      bulletins: prev.bulletins.map((x) =>
+        x.id === bulletinId ? { ...x, status: 'dismissed', replySent: false } : x,
+      ),
     }));
-    this.sendMessage(MANAGER_ID, `Reply to bulletin ${b.id} (${b.title}): ${replyText.trim()}`);
   }
 
   dismissBulletin(bulletinId: string, dismissed = true) {
     this.setState((prev) => ({
       ...prev,
-      bulletins: prev.bulletins.map((x) => (x.id === bulletinId ? { ...x, status: dismissed ? 'dismissed' : 'active' } : x)),
+      bulletins: prev.bulletins.map((x) =>
+        x.id === bulletinId
+          ? { ...x, status: dismissed ? 'dismissed' : 'active', replySent: false }
+          : x,
+      ),
     }));
     this.emitToast(dismissed ? 'Bulletin dismissed' : 'Bulletin restored');
   }
@@ -666,7 +791,7 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
       this.dismissPr(existing.id, false);
       return true;
     }
-    const created: PullRequest = {
+    const created: PrView = {
       id: `pr-${Date.now()}`,
       url: parsed.url,
       host: parsed.host,
@@ -674,13 +799,13 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
       repo: parsed.repo,
       number: parsed.number,
       title: `Tracked pull request #${parsed.number} (disconnected preview)`,
-      state: 'OPEN',
+      state: 'open',
       headSha: '7b41c09e2f11a843',
       headRefName: `pr-${parsed.number}`,
       baseRefName: 'main',
-      reviewDecision: 'REVIEW_REQUIRED',
+      reviewDecision: 'review_required',
       reviewChecks: [{ name: 'Heimdall', status: 'pending' }],
-      ciState: 'PENDING',
+      ciState: 'pending',
       dismissed: false,
       updatedAt: new Date().toISOString(),
     };
@@ -721,7 +846,8 @@ Reviewed your note regarding *"${prompt.slice(0, 100)}"* and queued the correspo
   }
 
   startHandoff() {
-    if (this.state.handoff.active) return;
+    const manager = this.state.sessions.find((s) => s.id === this.state.managerId);
+    if (!manager || this.state.handoff.active || manager.state === 'working') return;
     this.setState((prev) => ({
       ...prev,
       handoff: { active: true, step: 1, detail: 'Recording manager handoff notes…' },

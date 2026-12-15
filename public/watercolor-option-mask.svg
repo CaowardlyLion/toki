@@ -1,10 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 96" width="440" height="96">
-  <defs>
-    <linearGradient id="om" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#fff" stop-opacity="0.25"/>
-      <stop offset="35%" stop-color="#fff" stop-opacity="0.72"/>
-      <stop offset="100%" stop-color="#fff" stop-opacity="0.95"/>
-    </linearGradient>
-  </defs>
-  <rect width="440" height="96" rx="10" fill="url(#om)"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 100" preserveAspectRatio="none"><defs><filter id="om" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.03 0.07" numOctaves="2" seed="133" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="22" xChannelSelector="R" yChannelSelector="G"/></filter></defs><path d="M-60 -30 H 505 C 530 5, 512 30, 532 50 S 515 82, 540 130 H -60 Z" fill="#000" filter="url(#om)"/></svg>

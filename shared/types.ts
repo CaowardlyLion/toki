@@ -1,25 +1,69 @@
+export type {
+  CodeFileResponse,
+  CodeRootInfo,
+  CodeRoute,
+  CodeSearchMatch,
+  CodeSearchMode,
+  CodeSearchQueryMode,
+  CodeSearchResult,
+  CodeTreeEntry,
+} from './code.ts';
+
+export type {
+  AgentControlKind,
+  AgentToolInput,
+  HtmlRenderInput,
+  McpIdentity,
+} from './toolCalls.ts';
+
+export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+export const BADGE_COLORS = ['clay', 'sage', 'ochre', 'plum', 'teal'] as const;
+export const BADGE_HOURS = [3, 5, 6, 7, 9, 11] as const;
+
+export type BadgeColor = (typeof BADGE_COLORS)[number] | 'indigo';
+export type BadgeHour = (typeof BADGE_HOURS)[number] | 1;
+
 export type SessionLifecycle = 'working' | 'needs_attention' | 'idle' | 'done' | 'error';
+export type AgentKind = 'pi' | 'claude' | 'cursor' | 'opencode';
+export type AttentionReason = 'prompt' | 'question' | 'error' | 'message';
+
+export interface ApprovalLivePrompt {
+  title: string;
+  text?: string;
+  options?: string[];
+}
 
 export interface ApprovalPrompt {
   id: string;
   command: string;
   at: string;
   toshiUrl: string;
+  live?: ApprovalLivePrompt;
 }
 
-export interface AgentSession {
+export interface PluginControls {
+  canInterrupt: boolean;
+  canForceSend: boolean;
+  canSetModel: boolean;
+}
+
+export interface SessionInfo {
   id: string;
+  sessionId?: string;
   name: string;
   isManager?: boolean;
-  agent: 'pi' | 'claude' | 'cursor' | 'opencode';
+  agent: AgentKind;
   renderer?: 'pi-native' | 'terminal';
   model: string;
   thinking?: string | null;
   repo: string;
   repoName: string;
   branch?: string;
+  worktree?: boolean;
+  cwd?: string;
   state: SessionLifecycle;
-  attentionReason?: 'prompt' | 'question' | 'error' | 'message';
+  lifecycle?: SessionLifecycle;
+  attentionReason?: AttentionReason;
   compacting?: boolean;
   supervised: boolean;
   done: boolean;
@@ -27,48 +71,77 @@ export interface AgentSession {
   stepText?: string;
   updatedAt: string;
   approval?: ApprovalPrompt;
-  pluginControls?: {
-    canInterrupt: boolean;
-    canForceSend: boolean;
-    canSetModel: boolean;
-  };
+  pluginControls?: PluginControls;
 }
+
+export type AgentView = SessionInfo;
+export type AgentSession = AgentView;
+
+export type ToolCallStatus = 'running' | 'done' | 'error';
 
 export interface ToolCallRecord {
   id: string;
   name: string;
   input: Record<string, unknown>;
-  output?: string;
-  status: 'running' | 'done' | 'error';
+  output?: string | null;
+  result?: string | null;
+  truncated?: boolean;
+  fullInput?: Record<string, unknown>;
+  fullOutput?: string | null;
+  status: ToolCallStatus;
+  isError?: boolean;
   startedAt?: string;
   durationMs?: number;
 }
 
+export type TranscriptRole = 'user' | 'assistant' | 'system';
+export type TranscriptKind = 'normal' | 'console' | 'agent' | 'compaction' | 'answer';
+
+export interface TranscriptImage {
+  name: string;
+  url: string;
+  path?: string;
+}
+
+export type TranscriptBlock =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; thinking: string }
+  | { type: 'tool'; tool: ToolCallRecord };
+
 export interface TranscriptMessage {
-  id: string;
-  role: 'user' | 'assistant';
+  id?: string;
+  role: TranscriptRole;
   author?: string;
   authorSessionId?: string;
-  kind?: 'normal' | 'console' | 'agent' | 'compaction' | 'answer';
+  kind?: TranscriptKind;
   text: string;
   thinking?: string;
   tools?: ToolCallRecord[];
-  images?: Array<{ name: string; url: string }>;
+  blocks?: TranscriptBlock[];
+  images?: TranscriptImage[];
+  imagePaths?: string[];
   at: string;
   collapsed?: boolean;
   failed?: boolean;
   project?: string;
   htmlRender?: string;
+  stopReason?: string;
 }
 
-export interface PendingMessage {
-  id: string;
+export type PendingMessageState = 'queued' | 'sending' | 'missing';
+
+export interface PendingMessageView {
+  id: number | string;
   sessionId: string;
   text: string;
-  images?: Array<{ name: string; url: string }>;
+  images?: TranscriptImage[];
+  imagePaths?: string[];
   sentAt: string;
-  status: 'queued' | 'missing';
+  state: PendingMessageState;
+  status?: PendingMessageState;
 }
+
+export type PendingMessage = PendingMessageView;
 
 export interface BtwAnswer {
   id: string;
@@ -76,7 +149,16 @@ export interface BtwAnswer {
   answer: string;
   streaming: boolean;
   at: string;
+  error?: string;
 }
+
+export type QuestionStatus =
+  | 'open'
+  | 'answered'
+  | 'dismissed'
+  | 'withdrawn'
+  | 'superseded'
+  | 'replaced';
 
 export interface QuestionOption {
   label: string;
@@ -84,7 +166,7 @@ export interface QuestionOption {
   recommended?: boolean;
 }
 
-export interface Question {
+export interface QuestionView {
   key: string;
   id: string;
   groupKey: string;
@@ -92,56 +174,83 @@ export interface Question {
   question: string;
   context?: string;
   multiSelect?: boolean;
+  reopen?: boolean;
   options: QuestionOption[];
-  status: 'open' | 'answered' | 'dismissed' | 'replaced';
+  status: QuestionStatus;
   answer?: string | string[];
   note?: string;
   createdAt: string;
   closedAt?: string;
 }
 
+export type Question = QuestionView;
+
+export type BulletinState = 'needs-eric' | 'in-progress' | 'done';
+export type BulletinStatus = 'active' | 'dismissed';
+
 export interface BulletinUpdate {
   id: string;
   at: string;
   body: string;
+  imagePaths?: string[];
 }
 
-export interface Bulletin {
+export interface BulletinLink {
+  label: string;
+  url: string;
+}
+
+export interface BulletinView {
   id: string;
   title: string;
   project?: string;
   repo?: string;
-  state: 'needs_eric' | 'in_progress' | 'done';
-  status: 'active' | 'dismissed';
+  state: BulletinState;
+  status: BulletinStatus;
   looksFinished?: boolean;
   summary: string;
-  links: Array<{ label: string; url: string }>;
+  body?: string;
+  links: string[];
+  linkEntries?: BulletinLink[];
+  imagePaths?: string[];
   updates: BulletinUpdate[];
   updatedAt: string;
+  createdAt?: string;
+  replySent?: boolean;
 }
+
+export type Bulletin = BulletinView;
+
+export type PrState = 'open' | 'draft' | 'merged' | 'closed';
+export type PrReviewDecision = 'approved' | 'changes_requested' | 'review_required';
+export type PrCiState = 'success' | 'pending' | 'failure';
 
 export interface PrReviewCheck {
   name: string;
   status: 'approved' | 'pending' | 'changes_requested';
 }
 
-export interface AstraReviewSummary {
+export interface PrReviewer {
+  name: string;
+  sessionId: string;
+  status: 'running' | 'done' | 'error';
+}
+
+export interface PrReviewSummary {
   headSha: string;
   completed: number;
   total: number;
   blockers: number;
   majors: number;
   minors: number;
-  failures: number;
+  failed: number;
   skipped?: boolean;
-  reviewers: Array<{
-    name: string;
-    sessionId: string;
-    status: 'running' | 'done' | 'error';
-  }>;
+  reviewers: PrReviewer[];
 }
 
-export interface PullRequest {
+export type AstraReviewSummary = PrReviewSummary;
+
+export interface PrView {
   id: string;
   url: string;
   host: string;
@@ -149,23 +258,28 @@ export interface PullRequest {
   repo: string;
   number: number;
   title: string;
-  state: 'OPEN' | 'DRAFT' | 'MERGED' | 'CLOSED';
+  state: PrState;
   headSha: string;
   headRefName: string;
   baseRefName: string;
-  reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED';
+  reviewDecision: PrReviewDecision | null;
   reviewChecks: PrReviewCheck[];
-  ciState: 'SUCCESS' | 'PENDING' | 'FAILURE';
+  ciState: PrCiState | null;
   sourceSessionId?: string;
   dismissed: boolean;
   updatedAt: string;
-  astra?: AstraReviewSummary;
+  reviewSkipped?: boolean;
+  reviews?: PrReviewSummary | null;
+  astra?: PrReviewSummary | null;
 }
+
+export type PullRequest = PrView;
 
 export interface ProjectItem {
   id: string;
   title: string;
   repo?: string;
+  dismissed?: boolean;
 }
 
 export interface RunningProcess {
@@ -176,6 +290,7 @@ export interface RunningProcess {
   command: string;
   cwd: string;
   startedAt: string;
+  output?: string;
 }
 
 export interface UsageEntry {
@@ -205,6 +320,7 @@ export interface HandoffState {
   step: 1 | 2 | 3 | 4; // 4 = complete
   detail: string;
   newManagerName?: string;
+  error?: string;
 }
 
 export interface ConsoleSettings {
@@ -219,6 +335,7 @@ export interface StreamDraft {
   text: string;
   thinking?: string;
   tools?: ToolCallRecord[];
+  blocks?: TranscriptBlock[];
   startedAt: string;
   done?: boolean;
 }
@@ -240,16 +357,26 @@ export interface CodeRepo {
   name: string;
   path: string;
   branch: string;
+  isGit?: boolean;
   files: CodeFileEntry[];
 }
 
 export interface BdocDocument {
   slug: string;
-  version: string;
+  version: number;
+  latestVersion?: number;
+  url: string;
   title: string;
   author: string;
   updatedAt: string;
   markdown: string;
+  html?: string;
+}
+
+export interface TextAnchor {
+  start: number;
+  end: number;
+  anchorText: string;
 }
 
 export interface InlineComment {
@@ -257,27 +384,39 @@ export interface InlineComment {
   messageId: string;
   quote: string;
   comment: string;
+  anchor?: TextAnchor;
 }
 
-export interface ConsoleState {
+export interface SpawnSessionRequest {
+  name: string;
+  repo?: string;
+  model?: string;
+  agent: AgentKind;
+  prompt: string;
+  supervised: boolean;
+  worktree?: boolean;
+}
+
+export interface ConsoleState<TBulletin = BulletinView> {
   connected: boolean;
   toshiConnected: boolean;
   managerId: string;
-  sessions: AgentSession[];
+  sessions: AgentView[];
   transcripts: Record<string, TranscriptMessage[]>;
   earlierAvailable: Record<string, boolean>;
   streams: Record<string, StreamDraft | undefined>;
-  pending: PendingMessage[];
+  pending: PendingMessageView[];
   btwAnswers: BtwAnswer[];
-  questions: Question[];
-  bulletins: Bulletin[];
-  prs: PullRequest[];
+  questions: QuestionView[];
+  bulletins: TBulletin[];
+  prs: PrView[];
   projects: ProjectItem[];
   processes: RunningProcess[];
   usage: UsageState;
   nextMeeting?: CalendarMeeting;
   handoff: HandoffState;
   settings: ConsoleSettings;
+  availableModels: string[];
   skills: SkillEntry[];
   repos: CodeRepo[];
   selectedCodeRoots: string[];

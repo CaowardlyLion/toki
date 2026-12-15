@@ -4,58 +4,118 @@
   vertical-align: middle;
 }
 
-.ic-spin {
+/* Status & semantic icon colors */
+.ic-needs,
+.ic-approval,
+.ic-question {
+  color: var(--accent);
+}
+
+.ic-idle {
+  color: var(--muted);
+}
+
+/* Icon motion (view-box origin) */
+.ic .ic-spin {
   transform-origin: 8px 8px;
+  transform-box: view-box;
   animation: ic-spin 3.6s steps(12) infinite;
 }
 
-.ic-wave {
+.ic .ic-wave {
   animation: ic-wave 2.4s ease-in-out infinite;
 }
 
-.ic-wave-2 {
+.ic .ic-wave-2 {
   animation-delay: 0.3s;
 }
 
 .thinking-hand {
   transform-origin: 10px 10px;
+  transform-box: view-box;
   animation: ic-spin 4.8s linear infinite;
 }
 
+@keyframes ic-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ic-wave {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes orbit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Badges, aperture, and marks */
+.badge,
 .session-badge {
   display: block;
   flex-shrink: 0;
 }
 
-.send-orbit .orbit-turn {
-  transform-origin: 14px 14px;
-  transition: transform var(--dur-base) var(--ease);
+.aperture {
+  display: block;
+  pointer-events: none;
 }
 
-.send-orbit.is-sending .orbit-turn {
-  animation: ic-spin 3.6s steps(12) infinite;
-}
-
-.stop-dial .dial-turn {
-  transform-origin: 12px 12px;
-  animation: ic-spin 18s steps(12) infinite;
-}
-
-.force-send-dial .force-dial-ring {
-  transform-origin: 12px 12px;
-  transition: transform 280ms var(--spring);
-}
-
-.steering-gears .gear {
-  transition: transform 420ms var(--ease);
-}
-
-.q-empty-emblem {
+.logo-mark,
+.section-mark,
+.thinking-dial {
   display: block;
   flex-shrink: 0;
 }
 
-/* Left dial-and-wheel in question options: sits cleanly inside left gutter, hidden until selected */
+/* SendOrbit, StopDial, ForceSendDial */
+.send-orbit .orbit-turn {
+  transform-origin: 14px 14px;
+  transform-box: view-box;
+  transform: rotate(calc(var(--turns, 0) * 30deg));
+  transition: transform var(--dur-base) var(--ease);
+}
+
+button:active:not(:disabled) .send-orbit .orbit-turn {
+  transform: rotate(calc(var(--turns, 0) * 30deg + 30deg));
+}
+
+.send-orbit.sending .orbit-turn,
+.send-orbit.is-sending .orbit-turn {
+  animation: orbit-spin 3.6s steps(12) infinite;
+}
+
+.stop-dial .dial-turn {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+  transition: transform var(--dur-quick) var(--ease);
+}
+
+button:active:not(:disabled) .stop-dial .dial-turn {
+  transform: rotate(-30deg);
+}
+
+.force-send-dial .force-dial-ring {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+  transform: rotate(calc(var(--turns, 0) * 30deg));
+  transition: transform 280ms var(--spring);
+}
+
+/* SteeringGears */
+.steering-gears .gear {
+  transition: transform 560ms var(--spring);
+}
+
+/* OptionArt */
 .option-art-left {
   position: absolute;
   left: 4px;
@@ -77,7 +137,6 @@
   transition: transform 460ms var(--spring);
 }
 
-/* Right 6-wheel meshing gear train: softly faded from right edge into option */
 .option-art-train {
   position: absolute;
   right: 0;
@@ -103,4 +162,86 @@
 .option-art-train .option-train-gear {
   transform: rotate(var(--turn, 0deg));
   transition: transform 600ms var(--ease);
+}
+
+/* Art wrappers & intersecting header masks */
+.art-wrap {
+  display: block;
+  pointer-events: none;
+}
+
+.art-wrap > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.art-side {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.22) 44%, rgba(0, 0, 0, 0.85) 72%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.22) 44%, rgba(0, 0, 0, 0.85) 72%, #000 100%);
+}
+
+.art-side.hole {
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.22) 44%, rgba(0, 0, 0, 0.85) 72%, #000 100%),
+    radial-gradient(120px 70px at calc(100% - 48px) 58%, transparent 0%, transparent 56%, #000 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.22) 44%, rgba(0, 0, 0, 0.85) 72%, #000 100%),
+    radial-gradient(120px 70px at calc(100% - 48px) 58%, transparent 0%, transparent 56%, #000 100%);
+  mask-composite: intersect;
+}
+
+.art-chat {
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.5) 28%, #000 62%),
+    radial-gradient(104px 46px at 80% 62%, transparent 0%, transparent 52%, #000 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.5) 28%, #000 62%),
+    radial-gradient(104px 46px at 80% 62%, transparent 0%, transparent 52%, #000 100%);
+  mask-composite: intersect;
+}
+
+.art-question,
+.art-sessions,
+.art-questions,
+.art-bulletins {
+  display: inline-block;
+}
+
+.art-question > svg,
+.art-sessions > svg,
+.art-questions > svg,
+.art-bulletins > svg {
+  width: auto;
+  height: auto;
+}
+
+/* Shared empty-state layout */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 32px 24px;
+  color: var(--muted);
+}
+
+.empty-title {
+  margin: 0;
+  font-family: var(--display);
+  font-size: var(--type-title);
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.empty-note {
+  margin: 0;
+  max-width: 300px;
+  font-size: var(--type-secondary);
+  line-height: 1.5;
+  color: var(--muted);
 }

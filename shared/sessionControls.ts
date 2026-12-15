@@ -1,5 +1,5 @@
-import type { AgentSession } from './types.ts';
+import type { AgentView } from './types.ts';
 
-export function isNativePi(session: AgentSession): boolean {
-  return session.agent === 'pi' && session.renderer === 'pi-native';
+export function isNativePi(session?: AgentView | null): boolean {
+  return Boolean(session && session.agent === 'pi' && session.renderer === 'pi-native');
 }

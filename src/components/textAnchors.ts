@@ -1,8 +1,14 @@
-import type { InlineComment } from '../../shared/types.ts';
+import type { InlineComment, TextAnchor } from '../../shared/types.ts';
 
-export interface TextQuoteAnchor {
+export interface TextQuoteContext {
+  prefix?: string;
+  suffix?: string;
+}
+
+export interface CapturedAnchor {
   messageId: string;
   exact: string;
+  anchor: TextAnchor;
   prefix?: string;
   suffix?: string;
 }
@@ -14,18 +20,35 @@ interface TextSpan {
 }
 
 const CONTEXT_LEN = 32;
-const anchorStore = new Map<string, TextQuoteAnchor>();
+const contextStore = new Map<string, TextQuoteContext>();
 
-function anchorKey(messageId: string, exact: string): string {
-  return `${messageId}::${exact}`;
+function contextKey(messageId: string, anchor: TextAnchor): string {
+  return `${messageId}::${anchor.start}:${anchor.end}:${anchor.anchorText}`;
 }
 
-export function rememberTextAnchor(anchor: TextQuoteAnchor): void {
-  anchorStore.set(anchorKey(anchor.messageId, anchor.exact), anchor);
+export function rememberAnchorContext(
+  messageId: string,
+  anchor: TextAnchor,
+  ctx: TextQuoteContext,
+): void {
+  contextStore.set(contextKey(messageId, anchor), ctx);
 }
 
-export function getRememberedAnchor(messageId: string, exact: string): TextQuoteAnchor {
-  return anchorStore.get(anchorKey(messageId, exact)) ?? { messageId, exact };
+function getRememberedContext(messageId: string, anchor?: TextAnchor): TextQuoteContext | undefined {
+  if (!anchor) return undefined;
+  return contextStore.get(contextKey(messageId, anchor));
+}
+
+const EXCLUDED_SELECTOR =
+  '.entry-meta, .entry-author-margin, .entry-project-margin, .mini-entry-head, .tool-run, .thinking-row, .tool-call-row, details:not([open])';
+
+function isExcludedDescendant(node: Element, root: Element): boolean {
+  let cur: Element | null = node;
+  while (cur && cur !== root) {
+    if (cur.matches(EXCLUDED_SELECTOR)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
 }
 
 function collectTextSpans(root: Element): { text: string; spans: TextSpan[] } {
@@ -36,11 +59,7 @@ function collectTextSpans(root: Element): { text: string; spans: TextSpan[] } {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent) return NodeFilter.FILTER_REJECT;
-      if (
-        parent.closest(
-          '.mini-row, .tool-run, .thinking-row, .entry-meta, .entry-author-margin, .entry-project-margin, details:not([open])',
-        )
-      ) {
+      if (isExcludedDescendant(parent, root)) {
         return NodeFilter.FILTER_REJECT;
       }
       const val = node.nodeValue;
@@ -61,26 +80,59 @@ function collectTextSpans(root: Element): { text: string; spans: TextSpan[] } {
   return { text, spans };
 }
 
-function getSearchRoot(msgEl: Element): Element {
-  return msgEl.querySelector('.entry-prose') ?? msgEl;
+function getSearchRoot(itemEl: Element): Element {
+  return (
+    itemEl.querySelector(':scope > .entry-content > .entry-prose-wrap > .entry-prose') ??
+    itemEl.querySelector(':scope > .mini-entry-body') ??
+    itemEl.querySelector('.entry-prose') ??
+    itemEl
+  );
 }
 
+/**
+ * Exact DOM boundary -> character offset resolver.
+ * Handles both text-node endpoints and element-boundary endpoints accurately
+ * (including when a final child element contains multiple text spans).
+ */
 function positionToOffset(spans: TextSpan[], container: Node, offset: number): number | null {
+  if (spans.length === 0) return null;
+
   if (container.nodeType === Node.TEXT_NODE) {
     const hit = spans.find((s) => s.node === container);
     if (!hit) return null;
-    return hit.start + Math.min(offset, hit.end - hit.start);
+    return hit.start + Math.max(0, Math.min(offset, hit.end - hit.start));
   }
 
-  // Element container: find first text node at or after childNodes[offset]
-  const child = container.childNodes[offset] ?? container.childNodes[container.childNodes.length - 1];
-  if (!child) return null;
-  for (const s of spans) {
-    if (s.node === child || child.contains(s.node)) {
-      return offset >= container.childNodes.length ? s.end : s.start;
+  // Element/fragment boundary: use a collapsed Range at (container, offset) and compare
+  // against each span's start/end in document order.
+  const probe = document.createRange();
+  try {
+    const clampedOffset = Math.max(0, Math.min(offset, container.childNodes.length));
+    probe.setStart(container, clampedOffset);
+    probe.collapse(true);
+  } catch {
+    return null;
+  }
+
+  const spanRange = document.createRange();
+  for (const span of spans) {
+    // Check if probe is at or before the start of this span
+    spanRange.setStart(span.node, 0);
+    spanRange.collapse(true);
+    if (probe.compareBoundaryPoints(Range.START_TO_START, spanRange) <= 0) {
+      return span.start;
+    }
+
+    // Check if probe is before or at the end of this span
+    spanRange.setStart(span.node, span.node.length);
+    spanRange.collapse(true);
+    if (probe.compareBoundaryPoints(Range.START_TO_START, spanRange) <= 0) {
+      return span.end;
     }
   }
-  return null;
+
+  // Probe is after all collected spans
+  return spans[spans.length - 1].end;
 }
 
 function offsetToRange(spans: TextSpan[], startOffset: number, endOffset: number): Range | null {
@@ -116,14 +168,14 @@ function offsetToRange(spans: TextSpan[], startOffset: number, endOffset: number
 }
 
 export function captureTextAnchor(
-  msgEl: Element,
+  itemEl: Element,
   range: Range,
   messageId: string,
-): TextQuoteAnchor | null {
-  const exact = range.toString().trim();
-  if (!exact) return null;
+): CapturedAnchor | null {
+  const fallbackExact = range.toString().trim();
+  if (!fallbackExact) return null;
 
-  const root = getSearchRoot(msgEl);
+  const root = getSearchRoot(itemEl);
   const { text, spans } = collectTextSpans(root);
   const rawStart = positionToOffset(spans, range.startContainer, range.startOffset);
   const rawEnd = positionToOffset(spans, range.endContainer, range.endOffset);
@@ -134,19 +186,28 @@ export function captureTextAnchor(
     const trailTrim = slice.length - slice.trimEnd().length;
     const start = rawStart + leadTrim;
     const end = Math.max(start, rawEnd - trailTrim);
-    const anchor: TextQuoteAnchor = {
-      messageId,
-      exact: text.slice(start, end) || exact,
-      prefix: text.slice(Math.max(0, start - CONTEXT_LEN), start) || undefined,
-      suffix: text.slice(end, Math.min(text.length, end + CONTEXT_LEN)) || undefined,
-    };
-    rememberTextAnchor(anchor);
-    return anchor;
+    const anchorText = text.slice(start, end) || fallbackExact;
+    const anchor: TextAnchor = { start, end, anchorText };
+    const prefix = text.slice(Math.max(0, start - CONTEXT_LEN), start) || undefined;
+    const suffix = text.slice(end, Math.min(text.length, end + CONTEXT_LEN)) || undefined;
+    rememberAnchorContext(messageId, anchor, { prefix, suffix });
+    return { messageId, exact: anchorText, anchor, prefix, suffix };
   }
 
-  const fallback: TextQuoteAnchor = { messageId, exact };
-  rememberTextAnchor(fallback);
-  return fallback;
+  // Fallback: locate fallbackExact directly in root text
+  const idx = text.indexOf(fallbackExact);
+  if (idx !== -1) {
+    const start = idx;
+    const end = idx + fallbackExact.length;
+    const anchor: TextAnchor = { start, end, anchorText: fallbackExact };
+    const prefix = text.slice(Math.max(0, start - CONTEXT_LEN), start) || undefined;
+    const suffix = text.slice(end, Math.min(text.length, end + CONTEXT_LEN)) || undefined;
+    rememberAnchorContext(messageId, anchor, { prefix, suffix });
+    return { messageId, exact: fallbackExact, anchor, prefix, suffix };
+  }
+
+  const anchor: TextAnchor = { start: 0, end: fallbackExact.length, anchorText: fallbackExact };
+  return { messageId, exact: fallbackExact, anchor };
 }
 
 function findNormalizedMatch(
@@ -185,49 +246,72 @@ function findNormalizedMatch(
   return { start, end };
 }
 
-export function resolveTextAnchor(
-  container: HTMLElement,
-  anchor: TextQuoteAnchor,
-): Range | null {
-  if (!anchor.messageId || !anchor.exact) return null;
-
+function findItemElement(container: HTMLElement, messageId: string): Element | null {
   const escapedId =
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-      ? CSS.escape(anchor.messageId)
-      : anchor.messageId.replace(/"/g, '\\"');
-  const msgEl = container.querySelector(`[data-comment-message-id="${escapedId}"]`);
-  if (!msgEl) return null;
+      ? CSS.escape(messageId)
+      : messageId.replace(/"/g, '\\"');
+  return (
+    container.querySelector(`[data-comment-item="${escapedId}"]`) ??
+    container.querySelector(`[data-comment-message-id="${escapedId}"]`)
+  );
+}
 
-  const root = getSearchRoot(msgEl);
+export function resolveCommentRange(
+  container: HTMLElement,
+  comment: InlineComment,
+): Range | null {
+  if (!comment.messageId) return null;
+  const itemEl = findItemElement(container, comment.messageId);
+  if (!itemEl) return null;
+
+  const root = getSearchRoot(itemEl);
   const { text, spans } = collectTextSpans(root);
   if (!text) return null;
 
-  // Find all exact occurrences and pick the best match using prefix/suffix
+  const anchor = comment.anchor;
+  const needle = anchor?.anchorText || comment.quote;
+  if (!needle) return null;
+
+  // 1. Exact character-offset match using persistent { start, end, anchorText }
+  if (
+    anchor &&
+    anchor.start >= 0 &&
+    anchor.end <= text.length &&
+    anchor.end > anchor.start &&
+    text.slice(anchor.start, anchor.end) === anchor.anchorText
+  ) {
+    return offsetToRange(spans, anchor.start, anchor.end);
+  }
+
+  // 2. Context + proximity disambiguation across all exact occurrences
   const candidates: number[] = [];
   let pos = 0;
-  while ((pos = text.indexOf(anchor.exact, pos)) !== -1) {
+  while ((pos = text.indexOf(needle, pos)) !== -1) {
     candidates.push(pos);
-    pos += Math.max(1, anchor.exact.length);
+    pos += Math.max(1, needle.length);
   }
 
   if (candidates.length > 0) {
     let bestPos = candidates[0];
-    if (candidates.length > 1 && (anchor.prefix || anchor.suffix)) {
-      let bestScore = -1;
+    if (candidates.length > 1) {
+      const ctx = getRememberedContext(comment.messageId, anchor);
+      let bestScore = -Infinity;
       for (const c of candidates) {
         let score = 0;
-        if (anchor.prefix) {
-          const before = text.slice(Math.max(0, c - anchor.prefix.length), c);
-          if (before === anchor.prefix) score += 2;
-          else if (before.endsWith(anchor.prefix.slice(-8))) score += 1;
+        if (ctx?.prefix) {
+          const before = text.slice(Math.max(0, c - ctx.prefix.length), c);
+          if (before === ctx.prefix) score += 4;
+          else if (before.endsWith(ctx.prefix.slice(-8))) score += 2;
         }
-        if (anchor.suffix) {
-          const after = text.slice(
-            c + anchor.exact.length,
-            c + anchor.exact.length + anchor.suffix.length,
-          );
-          if (after === anchor.suffix) score += 2;
-          else if (after.startsWith(anchor.suffix.slice(0, 8))) score += 1;
+        if (ctx?.suffix) {
+          const after = text.slice(c + needle.length, c + needle.length + ctx.suffix.length);
+          if (after === ctx.suffix) score += 4;
+          else if (after.startsWith(ctx.suffix.slice(0, 8))) score += 2;
+        }
+        if (anchor) {
+          // Prefer closest occurrence to stored start offset
+          score -= Math.abs(c - anchor.start) * 0.001;
         }
         if (score > bestScore) {
           bestScore = score;
@@ -235,21 +319,20 @@ export function resolveTextAnchor(
         }
       }
     }
-    return offsetToRange(spans, bestPos, bestPos + anchor.exact.length);
+    return offsetToRange(spans, bestPos, bestPos + needle.length);
   }
 
-  // Whitespace-normalized fallback
-  const norm = findNormalizedMatch(text, anchor.exact);
+  // 3. Whitespace-normalized fallback
+  const norm = findNormalizedMatch(text, needle);
   if (!norm) return null;
   return offsetToRange(spans, norm.start, norm.end);
 }
 
 export function clearInlineCommentHighlights(): void {
-  const cssHl = (
+  const cssHl =
     typeof CSS !== 'undefined'
       ? (CSS as unknown as { highlights?: Map<string, unknown> }).highlights
-      : undefined
-  );
+      : undefined;
   cssHl?.delete('inline-comment');
 }
 
@@ -258,23 +341,20 @@ export function syncInlineCommentHighlights(
   comments: InlineComment[],
   draftRange?: Range | null,
 ): void {
-  const cssHl = (
+  const cssHl =
     typeof CSS !== 'undefined'
       ? (CSS as unknown as { highlights?: Map<string, unknown> }).highlights
-      : undefined
-  );
-  const HighlightCtor = (
+      : undefined;
+  const HighlightCtor =
     typeof window !== 'undefined'
       ? (window as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight
-      : undefined
-  );
+      : undefined;
   if (!cssHl || !HighlightCtor) return;
 
   const ranges: Range[] = [];
   if (container) {
     for (const c of comments) {
-      const anchor = getRememberedAnchor(c.messageId, c.quote);
-      const r = resolveTextAnchor(container, anchor);
+      const r = resolveCommentRange(container, c);
       if (r) ranges.push(r);
     }
   }

@@ -1,32 +1,89 @@
-.notif-dropdown {
+.notify-menu {
   width: 340px;
+  padding: 14px 16px 16px;
 }
 
-.notif-row {
+.notify-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+
+.notify-title {
+  margin: 0;
+  font-size: var(--type-heading);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.notify-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notify-menu .check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   font-size: var(--type-control);
+  color: var(--ink-2);
+  cursor: pointer;
+  line-height: 1.4;
 }
 
-.notif-row:last-child {
-  border-bottom: none;
+.notify-menu .check input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
-.notif-row label {
+.notify-menu .check input:disabled {
+  cursor: not-allowed;
+}
+
+.check-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.check-copy strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.check-sub {
+  font-size: var(--type-meta);
+  color: var(--muted);
+}
+
+.notify-sound-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  flex: 1;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.notif-toggle {
-  accent-color: var(--accent);
-  width: 15px;
-  height: 15px;
-  cursor: pointer;
+.notify-section {
+  margin-top: 6px;
+}
+
+.notify-status {
+  padding: 8px 10px;
+  border-radius: var(--r-chip);
+  background: var(--side);
+  border: 1px solid var(--line);
+  font-size: var(--type-meta);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.notify-status.denied {
+  background: var(--danger-tint);
+  border-color: var(--danger-line);
+  color: var(--danger);
 }
